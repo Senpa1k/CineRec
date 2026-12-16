@@ -1,0 +1,6 @@
+# Go build and test outputs
+/bin/
+*.test
+
+# Local configuration
+.env
