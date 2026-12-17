@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"app/internal/config"
 	"app/internal/handlers"
 	"app/internal/repositories"
 	"app/internal/routes"
@@ -32,6 +33,11 @@ func main() {
 
 func run() error {
 	_ = godotenv.Load()
+	appConfig, err := config.Load()
+	if err != nil {
+		return err
+	}
+
 	ctx, stop := signal.NotifyContext(
 		context.Background(),
 		os.Interrupt,
@@ -39,16 +45,7 @@ func run() error {
 	)
 	defer stop()
 
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		return errors.New("missing DATABASE_URL environment variable")
-	}
-
-	rawSecret := os.Getenv("JWT_SECRET")
-	if rawSecret == "" {
-		return errors.New("missing JWT_SECRET environment variable")
-	}
-	secret, err := base64.StdEncoding.Strict().DecodeString(rawSecret)
+	secret, err := base64.StdEncoding.Strict().DecodeString(appConfig.JWTSecret)
 	if err != nil {
 		return errors.New("JWT_SECRET must be valid Base64")
 	}
@@ -59,7 +56,7 @@ func run() error {
 
 	dbCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 
-	pool, err := database.NewPostgres(dbCtx, dsn)
+	pool, err := database.NewPostgres(dbCtx, appConfig.DatabaseURL)
 	cancel()
 	if err != nil {
 		return err
@@ -67,10 +64,7 @@ func run() error {
 	defer pool.Close()
 
 	log.Println("database connection established")
-	addr := os.Getenv("HTTP_ADDR")
-	if addr == "" {
-		addr = ":8080"
-	}
+	addr := appConfig.HTTPAddr
 
 	repos := repositories.NewRepositories(pool)
 
