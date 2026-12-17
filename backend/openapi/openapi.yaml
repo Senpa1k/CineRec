@@ -1,0 +1,596 @@
+openapi: 3.1.0
+info:
+  title: CineRec API
+  version: 0.1.0
+  description: >-
+    OpenAPI contract for the HTTP routes currently registered by the CineRec
+    backend. Session repository operations are internal and are not exposed as
+    HTTP endpoints.
+servers:
+  - url: http://localhost:8080
+    description: Default local server; configurable with HTTP_ADDR.
+tags:
+  - name: Movies
+  - name: Authentication
+  - name: Information
+
+paths:
+  /api/movies:
+    get:
+      tags: [Movies]
+      summary: List movies
+      description: >-
+        Returns movies matching the supplied filters. Repeated query parameters
+        are rejected. An empty result is returned as an empty JSON array.
+      parameters:
+        - $ref: '#/components/parameters/Year'
+        - $ref: '#/components/parameters/MinYear'
+        - $ref: '#/components/parameters/MaxYear'
+        - $ref: '#/components/parameters/Query'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Sort'
+        - $ref: '#/components/parameters/Order'
+      responses:
+        '200':
+          description: Matching movies, ordered by the selected sort field.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Movie'
+              examples:
+                results:
+                  value:
+                    - id: 1
+                      title: Toy Story
+                      year: 1995
+                noResults:
+                  value: []
+        '400':
+          description: Invalid query string, repeated parameter, or filter value.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                invalidQuery:
+                  value: { message: invalid query parameters }
+                invalidYear:
+                  value: { message: invalid year }
+                invalidMinYear:
+                  value: { message: 'invalid min_year' }
+                invalidMaxYear:
+                  value: { message: 'invalid max_year' }
+                invalidYearRange:
+                  value: { message: invalid year range }
+                invalidQueryText:
+                  value: { message: invalid q }
+                invalidLimit:
+                  value: { message: invalid limit }
+                invalidPage:
+                  value: { message: invalid page }
+                invalidSort:
+                  value: { message: invalid sort }
+                invalidOrder:
+                  value: { message: invalid order }
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+    post:
+      tags: [Movies]
+      summary: Create a movie
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMovieRequest'
+            example:
+              title: Interstellar
+              year: 2014
+      responses:
+        '201':
+          description: Movie created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Movie'
+              example:
+                id: 3
+                title: Interstellar
+                year: 2014
+        '400':
+          $ref: '#/components/responses/InvalidJSONRequest'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
+        '422':
+          description: The title or year does not satisfy validation rules.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                titleRequired:
+                  value: { message: title is required }
+                titleTooLong:
+                  value: { message: title is too long }
+                invalidTitle:
+                  value: { message: invalid title }
+                invalidYear:
+                  value: { message: invalid year }
+        '409':
+          description: A movie with the same title already exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: movie already exists
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+
+  /api/movies/{id}:
+    get:
+      tags: [Movies]
+      summary: Get a movie
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Decimal movie ID parsed from the path.
+          schema:
+            type: string
+          example: '42'
+      responses:
+        '200':
+          description: Movie found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Movie'
+        '400':
+          description: The path value is not a valid integer.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Invalid ID
+        '404':
+          description: No movie exists with this ID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Movie not found
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+
+  /api/auth/register:
+    post:
+      tags: [Authentication]
+      summary: Register a user
+      description: >-
+        Email is trimmed and lowercased before storage. Password length is
+        measured in Unicode code points and must be between 15 and 128.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserCredentials'
+            example:
+              email: sparrow@forest.test
+              password: a-long-example-password
+      responses:
+        '201':
+          description: User created. Password hashes are never returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+              example:
+                id: 1
+                email: sparrow@forest.test
+                createdAt: '2026-12-17T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/InvalidJSONRequest'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
+        '422':
+          description: Email or password is invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                invalidEmail:
+                  value: { message: invalid email }
+                invalidPassword:
+                  value: { message: invalid password }
+        '409':
+          description: An account with this email already exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: user already exists
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+
+  /api/auth/login:
+    post:
+      tags: [Authentication]
+      summary: Log in
+      description: >-
+        On success, returns a bearer access token that expires after 900 seconds.
+        The response has Cache-Control: no-store. Invalid email, password, or
+        credentials all produce the same 401 response.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginCredentials'
+            example:
+              email: sparrow@forest.test
+              password: a-long-example-password
+      responses:
+        '200':
+          description: Authentication succeeded.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+              description: Prevents caching of the access token response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+              example:
+                accessToken: eyJhbGciOiJIUzI1NiJ9.example.signature
+                tokenType: Bearer
+                expiresIn: 900
+                user:
+                  id: 1
+                  email: sparrow@forest.test
+                  createdAt: '2026-12-17T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/InvalidJSONRequest'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
+        '401':
+          description: Credentials are invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: invalid credentials
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+
+  /api/version:
+    get:
+      tags: [Information]
+      summary: Get API version
+      responses:
+        '200':
+          description: Current API version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Version'
+              example:
+                version: 0.1.0
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+
+  /api/about:
+    get:
+      tags: [Information]
+      summary: Get application information
+      responses:
+        '200':
+          description: Application metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/About'
+              example:
+                name: CineRec
+                version: 0.1.0
+                developer: Hedgehog
+                tester: Sparrow
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+
+  /api/about_native:
+    get:
+      tags: [Information]
+      summary: Get application information (native client alias)
+      responses:
+        '200':
+          description: Same response as `/api/about`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/About'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+
+  /api/:
+    get:
+      tags: [Information]
+      summary: API path fallback
+      description: Unknown GET paths under `/api/` fall through to this response.
+      responses:
+        '404':
+          description: No matching API route.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Not found
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+
+components:
+  parameters:
+    Year:
+      name: year
+      in: query
+      required: false
+      description: Exact movie year. If supplied, must be between 1888 and 2100.
+      schema:
+        type: integer
+        minimum: 1888
+        maximum: 2100
+      example: 1995
+    MinYear:
+      name: min_year
+      in: query
+      required: false
+      description: Inclusive lower year bound; must not exceed max_year when both are supplied.
+      schema:
+        type: integer
+        minimum: 1888
+        maximum: 2100
+      example: 1990
+    MaxYear:
+      name: max_year
+      in: query
+      required: false
+      description: Inclusive upper year bound; must not be less than min_year when both are supplied.
+      schema:
+        type: integer
+        minimum: 1888
+        maximum: 2100
+      example: 2020
+    Query:
+      name: q
+      in: query
+      required: false
+      description: Search text. This parameter may occur only once.
+      schema:
+        type: string
+      example: toy
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size. Defaults to 20; this parameter may occur only once.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+      example: 20
+    Page:
+      name: page
+      in: query
+      required: false
+      description: One-based page number. Defaults to 1; this parameter may occur only once.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1000000
+        default: 1
+      example: 1
+    Sort:
+      name: sort
+      in: query
+      required: false
+      description: Sort field. Defaults to id; this parameter may occur only once.
+      schema:
+        type: string
+        enum: [id, title, year]
+        default: id
+      example: year
+    Order:
+      name: order
+      in: query
+      required: false
+      description: Sort direction. Defaults to asc; this parameter may occur only once.
+      schema:
+        type: string
+        enum: [asc, desc]
+        default: asc
+      example: desc
+
+  responses:
+    InvalidJSONRequest:
+      description: Malformed JSON, unknown properties, or more than one JSON value.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            message: invalid request body
+    RequestBodyTooLarge:
+      description: Request body exceeds the 1 MiB limit.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            message: request body too large
+    InternalServerError:
+      description: Unexpected internal error. Details are not exposed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            message: internal server error
+    MethodNotAllowed:
+      description: The HTTP method is not registered for this path.
+      content:
+        text/plain:
+          schema:
+            type: string
+          example: "Method Not Allowed\n"
+
+  schemas:
+    Movie:
+      type: object
+      additionalProperties: false
+      required: [id, title, year]
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+        title:
+          type: string
+          minLength: 1
+          maxLength: 255
+        year:
+          type: integer
+          minimum: 1888
+          maximum: 2100
+    CreateMovieRequest:
+      type: object
+      additionalProperties: false
+      required: [title, year]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Whitespace is trimmed; an all-whitespace title is rejected.
+        year:
+          type: integer
+          minimum: 1888
+          maximum: 2100
+    UserCredentials:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+          description: >-
+            Must parse as one email address without a display name. The backend
+            trims and lowercases it, and enforces a 254-byte limit.
+        password:
+          type: string
+          minLength: 15
+          maxLength: 128
+          description: Length is measured in Unicode code points.
+          format: password
+    LoginCredentials:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+          format: password
+    User:
+      type: object
+      additionalProperties: false
+      required: [id, email, createdAt]
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+        email:
+          type: string
+          format: email
+        createdAt:
+          type: string
+          format: date-time
+    LoginResponse:
+      type: object
+      additionalProperties: false
+      required: [accessToken, tokenType, expiresIn, user]
+      properties:
+        accessToken:
+          type: string
+          description: HS256 JWT access token.
+        tokenType:
+          type: string
+          const: Bearer
+        expiresIn:
+          type: integer
+          description: Access-token lifetime in seconds.
+          const: 900
+        user:
+          $ref: '#/components/schemas/User'
+    About:
+      type: object
+      additionalProperties: false
+      required: [name, version, developer, tester]
+      properties:
+        name:
+          type: string
+          const: CineRec
+        version:
+          type: string
+          const: 0.1.0
+        developer:
+          type: string
+          const: Hedgehog
+        tester:
+          type: string
+          const: Sparrow
+    Version:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version:
+          type: string
+          const: 0.1.0
+    Error:
+      type: object
+      additionalProperties: false
+      required: [message]
+      properties:
+        message:
+          type: string

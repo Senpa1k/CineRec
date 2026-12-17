@@ -9,6 +9,7 @@ go run ./cmd/api
 ```
 
 The server listens on `:8080` by default. Set `HTTP_ADDR` to use another address.
+Set `REFRESH_TOKEN_TTL` to configure the refresh-token lifetime using Go duration syntax (for example, `720h`); it defaults to 30 days.
 
 ## Architecture
 
@@ -25,7 +26,9 @@ The application uses a layer-based layout under `internal/`:
 
 ## API
 
-- `GET /api/movies` lists movies. Optional filters: `year`, `q`, and `limit`.
+The OpenAPI contract for the currently registered HTTP endpoints is in [`openapi/openapi.yaml`](openapi/openapi.yaml).
+
+- `GET /api/movies` lists movies. Optional filters: `year`, `min_year`, `max_year`, `q`, `limit`, `page`, `sort`, and `order`.
 - `GET /api/movies/{id}` returns one movie.
 - `POST /api/movies` creates a movie from `{"title":"...","year":2024}`.
 - `GET /api/about` and `GET /api/about_native` return CineRec application information.
