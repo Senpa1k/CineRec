@@ -10,7 +10,8 @@ type User struct {
 }
 
 type LoginResult struct {
-	User        User
-	AccessToken string
-	ExpiresIn   int
+	User         User
+	AccessToken  string
+	RefreshToken string
+	ExpiresIn    int
 }

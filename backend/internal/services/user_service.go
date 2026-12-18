@@ -30,21 +30,42 @@ type TokenIssuer interface {
 	IssueAccessToken(userID int) (string, error)
 }
 
-type UserService struct {
-	repo        UserRepository
-	tokenIssuer TokenIssuer
-	dummyHash   string
+type SessionRepository interface {
+	Create(ctx context.Context, session *models.Session) error
 }
 
-func NewUserService(repo UserRepository, tokenIssuer TokenIssuer) (*UserService, error) {
+type UserService struct {
+	repo            UserRepository
+	tokenIssuer     TokenIssuer
+	sessionRepo     SessionRepository
+	refreshTokenTTL time.Duration
+	dummyHash       string
+}
+
+func NewUserService(repo UserRepository, tokenIssuer TokenIssuer, sessionRepo SessionRepository, refreshTokenTTL time.Duration) (*UserService, error) {
+	if repo == nil {
+		return nil, errors.New("missing user repository")
+	}
 	if tokenIssuer == nil {
 		return nil, errors.New("missing token issuer")
+	}
+	if sessionRepo == nil {
+		return nil, errors.New("missing session repository")
+	}
+	if refreshTokenTTL <= 0 {
+		return nil, errors.New("refresh token TTL must be positive")
 	}
 	dummyHash, err := security.HashPassword(dummyPassword)
 	if err != nil {
 		return nil, fmt.Errorf("initialize dummy password hash: %w", err)
 	}
-	return &UserService{repo: repo, tokenIssuer: tokenIssuer, dummyHash: dummyHash}, nil
+	return &UserService{
+		repo:            repo,
+		tokenIssuer:     tokenIssuer,
+		sessionRepo:     sessionRepo,
+		refreshTokenTTL: refreshTokenTTL,
+		dummyHash:       dummyHash,
+	}, nil
 }
 
 func (s *UserService) Register(ctx context.Context, email, password string) (models.User, error) {
@@ -121,7 +142,7 @@ func (s *UserService) Login(ctx context.Context, email, password string) (models
 	if err := ctx.Err(); err != nil {
 		return models.LoginResult{}, err
 	}
-	token, err := s.tokenIssuer.IssueAccessToken(user.ID)
+	accessToken, err := s.tokenIssuer.IssueAccessToken(user.ID)
 	if err != nil {
 		return models.LoginResult{}, fmt.Errorf("issue access token: %w", err)
 	}
@@ -129,10 +150,34 @@ func (s *UserService) Login(ctx context.Context, email, password string) (models
 		return models.LoginResult{}, err
 	}
 
+	refreshToken, err := security.GenerateRefreshToken()
+	if err != nil {
+		return models.LoginResult{}, fmt.Errorf("generate refresh token: %w", err)
+	}
+	refreshTokenHash, err := security.HashRefreshToken(refreshToken)
+	if err != nil {
+		return models.LoginResult{}, fmt.Errorf("hash refresh token: %w", err)
+	}
+
+	now := time.Now().UTC()
+	session := &models.Session{
+		UserID:    user.ID,
+		TokenHash: refreshTokenHash,
+		CreatedAt: now,
+		ExpiresAt: now.Add(s.refreshTokenTTL),
+	}
+	if err := s.sessionRepo.Create(ctx, session); err != nil {
+		return models.LoginResult{}, fmt.Errorf("save refresh session: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return models.LoginResult{}, err
+	}
+
 	loginRes := models.LoginResult{
-		User:        user,
-		AccessToken: token,
-		ExpiresIn:   int(security.AccessTokenTTL / time.Second),
+		User:         user,
+		AccessToken:  accessToken,
+		RefreshToken: refreshToken,
+		ExpiresIn:    int(security.AccessTokenTTL / time.Second),
 	}
 
 	return loginRes, nil

@@ -235,8 +235,10 @@ paths:
       summary: Log in
       description: >-
         On success, returns a bearer access token that expires after 900 seconds.
-        The response has Cache-Control: no-store. Invalid email, password, or
-        credentials all produce the same 401 response.
+        Also returns the original refresh token; the backend stores only its
+        SHA-256 hash in the associated session. The response has
+        Cache-Control: no-store. Invalid email, password, or credentials all
+        produce the same 401 response.
       requestBody:
         required: true
         content:
@@ -261,6 +263,7 @@ paths:
                 $ref: '#/components/schemas/LoginResponse'
               example:
                 accessToken: eyJhbGciOiJIUzI1NiJ9.example.signature
+                refreshToken: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8
                 tokenType: Bearer
                 expiresIn: 900
                 user:
@@ -548,11 +551,14 @@ components:
     LoginResponse:
       type: object
       additionalProperties: false
-      required: [accessToken, tokenType, expiresIn, user]
+      required: [accessToken, refreshToken, tokenType, expiresIn, user]
       properties:
         accessToken:
           type: string
           description: HS256 JWT access token.
+        refreshToken:
+          type: string
+          description: Opaque refresh token; only its SHA-256 hash is stored by the backend.
         tokenType:
           type: string
           const: Bearer

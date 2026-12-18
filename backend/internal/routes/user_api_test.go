@@ -23,7 +23,7 @@ func (s *authRouteServiceStub) Register(_ context.Context, email, password strin
 
 func (s *authRouteServiceStub) Login(_ context.Context, email, password string) (models.LoginResult, error) {
 	s.authenticated++
-	return models.LoginResult{User: models.User{ID: 1, Email: email}, AccessToken: "test-access-token", ExpiresIn: 900}, nil
+	return models.LoginResult{User: models.User{ID: 1, Email: email}, AccessToken: "test-access-token", RefreshToken: "test-refresh-token", ExpiresIn: 900}, nil
 }
 
 func TestAuthRoutes(t *testing.T) {

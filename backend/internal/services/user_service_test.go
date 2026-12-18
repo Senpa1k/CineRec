@@ -2,10 +2,12 @@ package services
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"app/internal/models"
 	"app/internal/security"
@@ -17,6 +19,19 @@ type userRepoStub struct {
 	createErr, findErr     error
 	createCalls, findCalls int
 	email                  string
+}
+
+type sessionRepoStub struct {
+	created     *models.Session
+	createErr   error
+	createCalls int
+}
+
+func (r *sessionRepoStub) Create(_ context.Context, session *models.Session) error {
+	r.createCalls++
+	copy := *session
+	r.created = &copy
+	return r.createErr
 }
 
 func (r *userRepoStub) Create(_ context.Context, u models.User) (models.User, error) {
@@ -35,7 +50,7 @@ func (r *userRepoStub) FindByEmail(_ context.Context, email string) (models.User
 }
 func newTestUserService(t *testing.T, repo UserRepository) *UserService {
 	t.Helper()
-	svc, err := NewUserService(repo, &tokenIssuerStub{})
+	svc, err := NewUserService(repo, &tokenIssuerStub{}, &sessionRepoStub{}, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +227,9 @@ func TestUserServiceLogin(t *testing.T) {
 	}
 	repo := &userRepoStub{found: models.User{ID: 42, Email: "sparrow@forest.test", PasswordHash: hash}}
 	issuer := &tokenIssuerStub{}
-	svc, err := NewUserService(repo, issuer)
+	sessions := &sessionRepoStub{}
+	refreshTokenTTL := 72 * time.Hour
+	svc, err := NewUserService(repo, issuer, sessions, refreshTokenTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,26 +238,42 @@ func TestUserServiceLogin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.User.ID != 42 || got.User.PasswordHash != "" || got.AccessToken != "test-access-token" || issuer.userID != 42 || issuer.calls != 1 {
+		if got.User.ID != 42 || got.User.PasswordHash != "" || got.AccessToken != "test-access-token" || got.RefreshToken == "" || issuer.userID != 42 || issuer.calls != 1 {
 			t.Fatal("wrong login result or issuer arguments")
 		}
 		if got.ExpiresIn != 900 {
 			t.Errorf("ExpiresIn must be integer seconds (900), got %T", got.ExpiresIn)
 		}
+		decodedRefreshToken, err := base64.RawURLEncoding.DecodeString(got.RefreshToken)
+		if err != nil || len(decodedRefreshToken) != 32 {
+			t.Fatalf("refresh token is not unpadded URL-safe base64 of 32 bytes: %v", err)
+		}
+		wantHash, err := security.HashRefreshToken(got.RefreshToken)
+		if err != nil || sessions.created == nil || sessions.created.TokenHash != wantHash {
+			t.Fatalf("session does not contain refresh token hash: session=%+v err=%v", sessions.created, err)
+		}
+		if sessions.created.UserID != repo.found.ID || sessions.created.CreatedAt.IsZero() || sessions.created.ExpiresAt.Sub(sessions.created.CreatedAt) != refreshTokenTTL {
+			t.Fatalf("session fields or configured lifetime are wrong: %+v", sessions.created)
+		}
+		if sessions.createCalls != 1 {
+			t.Fatalf("session create calls = %d, want 1", sessions.createCalls)
+		}
 	})
 	t.Run("wrong password never issues token", func(t *testing.T) {
 		before := issuer.calls
+		sessionCalls := sessions.createCalls
 		got, err := svc.Login(ctx, "sparrow@forest.test", "wrong")
-		if !errors.Is(err, models.ErrInvalidCredentials) || got.AccessToken != "" || issuer.calls != before {
+		if !errors.Is(err, models.ErrInvalidCredentials) || got.AccessToken != "" || got.RefreshToken != "" || issuer.calls != before || sessions.createCalls != sessionCalls {
 			t.Fatal("invalid credentials did not prevent issuance")
 		}
 	})
 	t.Run("missing account never issues token", func(t *testing.T) {
 		before := issuer.calls
+		sessionCalls := sessions.createCalls
 		repo.findErr = models.ErrUserNotFound
 		defer func() { repo.findErr = nil }()
 		got, err := svc.Login(ctx, "missing@forest.test", password)
-		if !errors.Is(err, models.ErrInvalidCredentials) || got.AccessToken != "" || issuer.calls != before {
+		if !errors.Is(err, models.ErrInvalidCredentials) || got.AccessToken != "" || got.RefreshToken != "" || issuer.calls != before || sessions.createCalls != sessionCalls {
 			t.Fatal("missing user did not prevent issuance")
 		}
 	})
@@ -250,6 +283,15 @@ func TestUserServiceLogin(t *testing.T) {
 		got, err := svc.Login(ctx, "sparrow@forest.test", password)
 		if !errors.Is(err, issuer.err) || got.AccessToken != "" {
 			t.Fatal("signing failure did not propagate")
+		}
+	})
+	t.Run("session persistence error returns no tokens", func(t *testing.T) {
+		dbErr := errors.New("postgres private error")
+		sessions.createErr = dbErr
+		defer func() { sessions.createErr = nil }()
+		got, err := svc.Login(ctx, "sparrow@forest.test", password)
+		if !errors.Is(err, dbErr) || got.AccessToken != "" || got.RefreshToken != "" {
+			t.Fatalf("persistence failure returned tokens or lost error: result=%+v err=%v", got, err)
 		}
 	})
 }

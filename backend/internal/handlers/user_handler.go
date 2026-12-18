@@ -22,10 +22,11 @@ type UserResponse struct {
 }
 
 type LoginResponse struct {
-	AccessToken string       `json:"accessToken"`
-	TokenType   string       `json:"tokenType"`
-	ExpiresIn   int          `json:"expiresIn"`
-	User        UserResponse `json:"user"`
+	AccessToken  string       `json:"accessToken"`
+	RefreshToken string       `json:"refreshToken"`
+	TokenType    string       `json:"tokenType"`
+	ExpiresIn    int          `json:"expiresIn"`
+	User         UserResponse `json:"user"`
 }
 
 func (h *Server) Register(w http.ResponseWriter, r *http.Request) {
@@ -96,9 +97,10 @@ func toUserResponse(user models.User) UserResponse {
 
 func toLoginResponse(result models.LoginResult) LoginResponse {
 	return LoginResponse{
-		AccessToken: result.AccessToken,
-		TokenType:   "Bearer",
-		ExpiresIn:   result.ExpiresIn,
-		User:        toUserResponse(result.User),
+		AccessToken:  result.AccessToken,
+		RefreshToken: result.RefreshToken,
+		TokenType:    "Bearer",
+		ExpiresIn:    result.ExpiresIn,
+		User:         toUserResponse(result.User),
 	}
 }

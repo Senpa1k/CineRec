@@ -68,7 +68,7 @@ func run() error {
 
 	repos := repositories.NewRepositories(pool)
 
-	service, err := services.NewServices(repos.Movies, repos.Users, tokenManager)
+	service, err := services.NewServices(repos.Movies, repos.Users, tokenManager, repos.Sessions, appConfig.RefreshTokenTTL)
 	if err != nil {
 		return err
 	}

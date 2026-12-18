@@ -36,7 +36,7 @@ func (f *fakeUserService) Login(_ context.Context, email, password string) (mode
 	if f.err != nil {
 		return models.LoginResult{}, f.err
 	}
-	return models.LoginResult{User: f.result, AccessToken: "test-access-token", ExpiresIn: 900}, nil
+	return models.LoginResult{User: f.result, AccessToken: "test-access-token", RefreshToken: "test-refresh-token", ExpiresIn: 900}, nil
 }
 func TestUserHandlerContracts(t *testing.T) {
 	const body = `{"email":"sparrow@forest.test","password":"forest-example-password"}`
@@ -96,7 +96,7 @@ func TestUserHandlerContracts(t *testing.T) {
 					t.Fatal(err)
 				}
 				if tc.login {
-					if len(got) != 4 || got["accessToken"] != "test-access-token" || got["tokenType"] != "Bearer" || got["expiresIn"] != float64(900) {
+					if len(got) != 5 || got["accessToken"] != "test-access-token" || got["refreshToken"] != "test-refresh-token" || got["tokenType"] != "Bearer" || got["expiresIn"] != float64(900) {
 						t.Fatal("invalid login response contract")
 					}
 					if res.Header().Get("Cache-Control") != "no-store" {
@@ -114,7 +114,7 @@ func TestUserHandlerContracts(t *testing.T) {
 					t.Fatalf("unexpected public response: %s", res.Body.String())
 				}
 			} else if tc.message != "" {
-				if strings.Contains(res.Body.String(), "test-access-token") || strings.Contains(res.Body.String(), `"accessToken"`) {
+				if strings.Contains(res.Body.String(), "test-access-token") || strings.Contains(res.Body.String(), "test-refresh-token") || strings.Contains(res.Body.String(), `"accessToken"`) || strings.Contains(res.Body.String(), `"refreshToken"`) {
 					t.Fatal("token returned on failure")
 				}
 				var got map[string]string
