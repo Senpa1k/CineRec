@@ -11,6 +11,7 @@ import (
 	"app/internal/handlers"
 	"app/internal/httpx"
 	"app/internal/models"
+	"app/internal/security"
 	"app/internal/services"
 )
 
@@ -44,6 +45,19 @@ func (r *routeRepositoryStub) FindByID(ctx context.Context, id int) (models.Movi
 		return r.created, nil
 	}
 	return models.Movie{}, models.ErrMovieNotFound
+}
+
+func newTestAPIHandler(t *testing.T, svc handlers.Services) (http.Handler, string) {
+	t.Helper()
+	manager, err := security.NewTokenManager(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := manager.IssueAccessToken(42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewAPIHandler(svc, manager), token
 }
 
 func TestMoviesHTTPAPI(t *testing.T) {
@@ -83,6 +97,7 @@ func TestMoviesHTTPAPI(t *testing.T) {
 		{name: "unknown movie", method: http.MethodGet, path: "/api/movies/999", wantStatus: http.StatusNotFound, wantBody: `{"message":"Movie not found"}`},
 		{name: "invalid movie id", method: http.MethodGet, path: "/api/movies/nope", wantStatus: http.StatusBadRequest, wantBody: `{"message":"Invalid ID"}`},
 		{name: "create movie", method: http.MethodPost, path: "/api/movies", body: `{"title":"Interstellar","year":2014}`, wantStatus: http.StatusCreated, wantBody: `{"id":3,"title":"Interstellar","year":2014}`},
+		{name: "create movie requires access token", method: http.MethodPost, path: "/api/movies", body: `{"title":"Interstellar","year":2014}`, wantStatus: http.StatusUnauthorized, wantBody: `{"message":"unauthorized"}`},
 		{name: "reject invalid movie", method: http.MethodPost, path: "/api/movies", body: `{"title":"","year":2014}`, wantStatus: http.StatusUnprocessableEntity},
 		{name: "reject invalid JSON", method: http.MethodPost, path: "/api/movies", body: `{`, wantStatus: http.StatusBadRequest},
 		{name: "reject duplicate movie", method: http.MethodPost, path: "/api/movies", body: `{"title":"Toy Story","year":1995}`, wantStatus: http.StatusConflict, wantBody: `{"message":"movie already exists"}`},
@@ -104,8 +119,11 @@ func TestMoviesHTTPAPI(t *testing.T) {
 			case "filter movies", "limit movies":
 				repo.list = []models.Movie{{ID: 1, Title: "Toy Story", Year: 1995}}
 			}
-			handler := NewAPIHandler(movieOnlyServices{MovieService: services.NewMovieService(repo)})
+			handler, accessToken := newTestAPIHandler(t, movieOnlyServices{MovieService: services.NewMovieService(repo)})
 			request := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			if tc.method == http.MethodPost && tc.wantStatus != http.StatusUnauthorized {
+				request.Header.Set("Authorization", "Bearer "+accessToken)
+			}
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
 
@@ -129,8 +147,9 @@ func TestMoviesHTTPAPI(t *testing.T) {
 }
 
 func TestCreatedMovieCanBeRead(t *testing.T) {
-	handler := NewAPIHandler(movieOnlyServices{MovieService: services.NewMovieService(&routeRepositoryStub{})})
+	handler, accessToken := newTestAPIHandler(t, movieOnlyServices{MovieService: services.NewMovieService(&routeRepositoryStub{})})
 	request := httptest.NewRequest(http.MethodPost, "/api/movies", strings.NewReader(`{"title":"Interstellar","year":2014}`))
+	request.Header.Set("Authorization", "Bearer "+accessToken)
 	created := httptest.NewRecorder()
 	handler.ServeHTTP(created, request)
 	if created.Code != http.StatusCreated {

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"app/internal/authctx"
 	"app/internal/httpx"
 	"app/internal/models"
 )
@@ -18,10 +19,13 @@ import (
 type fakeUserService struct {
 	Movies
 	result          models.User
+	getByIDResult   models.User
 	refreshResult   models.LoginResult
 	err             error
 	email, password string
 	refreshToken    string
+	userID          int
+	getByIDCalls    int
 	calls           int
 }
 
@@ -30,6 +34,12 @@ func (f *fakeUserService) Register(_ context.Context, email, password string) (m
 	f.email = email
 	f.password = password
 	return f.result, f.err
+}
+
+func (f *fakeUserService) GetByID(_ context.Context, userID int) (models.User, error) {
+	f.getByIDCalls++
+	f.userID = userID
+	return f.getByIDResult, f.err
 }
 func (f *fakeUserService) Login(_ context.Context, email, password string) (models.LoginResult, error) {
 	f.calls++
@@ -197,6 +207,54 @@ func TestRefreshHandlerContracts(t *testing.T) {
 			var got map[string]string
 			if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || got["message"] != tc.message {
 				t.Fatalf("unexpected error response: %s", res.Body.String())
+			}
+		})
+	}
+}
+
+func TestMeHandler(t *testing.T) {
+	storeErr := errors.New("private database details")
+	for _, tc := range []struct {
+		name       string
+		contextID  int
+		serviceErr error
+		status     int
+		body       string
+		wantCalls  int
+	}{
+		{name: "success", contextID: 42, status: http.StatusOK, body: `{"id":42,"email":"sparrow@forest.test"}`, wantCalls: 1},
+		{name: "missing user ID in context", status: http.StatusUnauthorized, body: `{"message":"unauthorized"}`},
+		{name: "user no longer exists", contextID: 42, serviceErr: models.ErrUserNotFound, status: http.StatusNotFound, body: `{"message":"user not found"}`, wantCalls: 1},
+		{name: "storage failure", contextID: 42, serviceErr: storeErr, status: http.StatusInternalServerError, body: `{"message":"internal server error"}`, wantCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &fakeUserService{
+				getByIDResult: models.User{ID: 42, Email: "sparrow@forest.test", PasswordHash: "private-hash-marker"},
+				err:           tc.serviceErr,
+			}
+			h := NewServer(svc)
+			req := httptest.NewRequest(http.MethodGet, "/api/users/me", nil)
+			if tc.contextID != 0 {
+				ctx, err := authctx.WithUserID(req.Context(), tc.contextID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req = req.WithContext(ctx)
+			}
+			res := httptest.NewRecorder()
+			h.Me(res, req)
+
+			if res.Code != tc.status || strings.TrimSpace(res.Body.String()) != tc.body {
+				t.Fatalf("response = %d %s, want %d %s", res.Code, res.Body.String(), tc.status, tc.body)
+			}
+			if svc.getByIDCalls != tc.wantCalls || (tc.wantCalls == 1 && svc.userID != tc.contextID) {
+				t.Fatalf("service calls/user ID = %d/%d, want %d/%d", svc.getByIDCalls, svc.userID, tc.wantCalls, tc.contextID)
+			}
+			if strings.Contains(res.Body.String(), "private-hash-marker") || strings.Contains(res.Body.String(), storeErr.Error()) {
+				t.Fatal("response leaked the password hash or internal database error")
+			}
+			if res.Header().Get("Content-Type") != "application/json" {
+				t.Fatalf("Content-Type = %q, want application/json", res.Header().Get("Content-Type"))
 			}
 		})
 	}
