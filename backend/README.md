@@ -30,12 +30,13 @@ The OpenAPI contract for the currently registered HTTP endpoints is in [`openapi
 
 - `GET /api/movies` lists movies. Optional filters: `year`, `min_year`, `max_year`, `q`, `limit`, `page`, `sort`, and `order`.
 - `GET /api/movies/{id}` returns one movie.
-- `POST /api/movies` creates a movie from `{"title":"...","year":2024}`.
+- `POST /api/movies` creates a movie from `{"title":"...","year":2024}` and requires `Authorization: Bearer <access-token>`.
 - `GET /api/about` and `GET /api/about_native` return CineRec application information.
 - `GET /api/version` returns the application version.
 - `POST /api/auth/register` creates an account from `{"email":"...","password":"..."}`.
 - `POST /api/auth/login` verifies credentials and returns an HS256 access token (15 minutes), a refresh token, `token_type`, `expires_in` in seconds and public user data. The refresh token is stored as a SHA-256 hash with the configured session lifetime. Set `JWT_SECRET` to the Base64 encoding of at least 32 cryptographically random bytes in the local `.env` (for example, generate with `openssl rand -base64 32`).
 - `POST /api/auth/refresh` accepts `{"refresh_token":"..."}` and rotates the refresh token, returning new access and refresh tokens. Invalid, expired, revoked, or reused refresh tokens return `401`.
+- `GET /api/users/me` requires `Authorization: Bearer <access-token>` and returns the authenticated user's `id` and `email`.
 The catalog and users are stored in PostgreSQL.
 
 ## Verify

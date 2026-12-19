@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"app/internal/authctx"
 	"app/internal/httpx"
 	"app/internal/models"
 )
@@ -19,6 +20,11 @@ type UserResponse struct {
 	ID        int       `json:"id"`
 	Email     string    `json:"email"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+type MeResponse struct {
+	ID    int    `json:"id"`
+	Email string `json:"email"`
 }
 
 type LoginResponse struct {
@@ -68,6 +74,37 @@ func (h *Server) Register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err = httpx.WriteJSON(w, http.StatusCreated, toUserResponse(res)); err != nil {
+		slog.Error("failed to write JSON", "error", err)
+	}
+}
+
+func (h *Server) Me(w http.ResponseWriter, r *http.Request) {
+	userID, ok := authctx.UserIDFromContext(r.Context())
+	if !ok {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		httpx.WriteError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	user, err := h.services.GetByID(r.Context(), userID)
+	if r.Context().Err() != nil {
+		return
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, models.ErrUserNotFound):
+			httpx.WriteError(w, http.StatusNotFound, "user not found")
+		case errors.Is(err, models.ErrInvalidID):
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			httpx.WriteError(w, http.StatusUnauthorized, "unauthorized")
+		default:
+			slog.Error("failed to get current user", "error", err)
+			httpx.WriteError(w, http.StatusInternalServerError, "internal server error")
+		}
+		return
+	}
+
+	if err := httpx.WriteJSON(w, http.StatusOK, MeResponse{ID: user.ID, Email: user.Email}); err != nil {
 		slog.Error("failed to write JSON", "error", err)
 	}
 }

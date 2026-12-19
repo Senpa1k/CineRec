@@ -14,11 +14,14 @@ import (
 )
 
 type userRepoStub struct {
-	created                models.User
-	found                  models.User
-	createErr, findErr     error
-	createCalls, findCalls int
-	email                  string
+	created                       models.User
+	found                         models.User
+	foundByID                     models.User
+	createErr, findErr, findIDErr error
+	createCalls, findCalls        int
+	findIDCalls                   int
+	findID                        int
+	email                         string
 }
 
 type sessionRepoStub struct {
@@ -61,8 +64,10 @@ func (r *userRepoStub) Create(_ context.Context, u models.User) (models.User, er
 	u.ID = 42
 	return u, r.createErr
 }
-func (r *userRepoStub) FindByID(context.Context, int) (models.User, error) {
-	return models.User{}, models.ErrUserNotFound
+func (r *userRepoStub) FindByID(_ context.Context, id int) (models.User, error) {
+	r.findIDCalls++
+	r.findID = id
+	return r.foundByID, r.findIDErr
 }
 func (r *userRepoStub) FindByEmail(_ context.Context, email string) (models.User, error) {
 	r.findCalls++
@@ -160,6 +165,47 @@ func TestUserServiceRegister(t *testing.T) {
 		t.Fatalf("duplicate error: %v", err)
 	}
 }
+
+func TestUserServiceGetByID(t *testing.T) {
+	repo := &userRepoStub{foundByID: models.User{
+		ID:           42,
+		Email:        "sparrow@forest.test",
+		PasswordHash: "private-hash-marker",
+	}}
+	svc := newTestUserService(t, repo)
+
+	got, err := svc.GetByID(context.Background(), 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != 42 || got.Email != "sparrow@forest.test" || got.PasswordHash != "" {
+		t.Fatalf("unexpected user result: %+v", got)
+	}
+	if repo.findIDCalls != 1 || repo.findID != 42 {
+		t.Fatalf("repository calls/user ID = %d/%d, want 1/42", repo.findIDCalls, repo.findID)
+	}
+
+	repo.findIDErr = models.ErrUserNotFound
+	if _, err := svc.GetByID(context.Background(), 42); !errors.Is(err, models.ErrUserNotFound) {
+		t.Fatalf("missing user error = %v, want ErrUserNotFound", err)
+	}
+	if _, err := svc.GetByID(context.Background(), 0); !errors.Is(err, models.ErrInvalidID) {
+		t.Fatalf("invalid ID error = %v, want ErrInvalidID", err)
+	}
+	if repo.findIDCalls != 2 {
+		t.Fatalf("invalid ID reached repository: calls=%d, want 2", repo.findIDCalls)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := svc.GetByID(ctx, 42); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled context error = %v, want context.Canceled", err)
+	}
+	if repo.findIDCalls != 2 {
+		t.Fatalf("canceled request reached repository: calls=%d, want 2", repo.findIDCalls)
+	}
+}
+
 func TestUserServiceAuthenticate(t *testing.T) {
 	hash, err := security.HashPassword("old")
 	if err != nil {

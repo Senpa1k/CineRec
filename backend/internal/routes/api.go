@@ -22,13 +22,13 @@ type Info struct {
 	Tester    string `json:"tester"`
 }
 
-func NewAPIHandler(services handlers.Services) http.Handler {
+func NewAPIHandler(services handlers.Services, verifier AccessTokenVerifier) http.Handler {
 	mux := http.NewServeMux()
 	server := handlers.NewServer(services)
 
 	mux.HandleFunc("GET /api/", apiNotFound)
 	mux.HandleFunc("GET /api/movies", server.Index)
-	mux.HandleFunc("POST /api/movies", server.Store)
+	mux.Handle("POST /api/movies", requireAccessToken(verifier)(http.HandlerFunc(server.Store)))
 	mux.HandleFunc("GET /api/movies/{id}", server.Show)
 	mux.HandleFunc("GET /api/version", apiVersion)
 	mux.HandleFunc("GET /api/about", about)
@@ -36,6 +36,7 @@ func NewAPIHandler(services handlers.Services) http.Handler {
 	mux.HandleFunc("POST /api/auth/register", server.Register)
 	mux.HandleFunc("POST /api/auth/login", server.Login)
 	mux.HandleFunc("POST /api/auth/refresh", server.Refresh)
+	mux.Handle("GET /api/users/me", requireAccessToken(verifier)(http.HandlerFunc(server.Me)))
 
 	return withMiddleware(mux)
 }

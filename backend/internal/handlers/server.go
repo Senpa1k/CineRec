@@ -15,6 +15,7 @@ type Movies interface {
 
 type User interface {
 	Register(ctx context.Context, email, password string) (models.User, error)
+	GetByID(ctx context.Context, id int) (models.User, error)
 
 	Login(ctx context.Context, email, password string) (models.LoginResult, error)
 

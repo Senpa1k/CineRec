@@ -73,7 +73,7 @@ func run() error {
 		return err
 	}
 
-	handler := routes.NewAPIHandler(service)
+	handler := routes.NewAPIHandler(service, tokenManager)
 
 	server := &http.Server{
 		Addr:              addr,

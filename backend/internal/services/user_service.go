@@ -98,6 +98,25 @@ func (s *UserService) Register(ctx context.Context, email, password string) (mod
 	return user, nil
 }
 
+func (s *UserService) GetByID(ctx context.Context, id int) (models.User, error) {
+	if err := ctx.Err(); err != nil {
+		return models.User{}, err
+	}
+	if id < 1 {
+		return models.User{}, models.ErrInvalidID
+	}
+
+	user, err := s.repo.FindByID(ctx, id)
+	if err != nil {
+		return models.User{}, fmt.Errorf("get user by ID: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return models.User{}, err
+	}
+	user.PasswordHash = ""
+	return user, nil
+}
+
 func (s *UserService) authenticate(ctx context.Context, email, password string) (models.User, error) {
 	if err := ctx.Err(); err != nil {
 		return models.User{}, err

@@ -82,6 +82,8 @@ paths:
     post:
       tags: [Movies]
       summary: Create a movie
+      security:
+        - BearerAuth: []
       requestBody:
         required: true
         content:
@@ -106,6 +108,19 @@ paths:
           $ref: '#/components/responses/InvalidJSONRequest'
         '413':
           $ref: '#/components/responses/RequestBodyTooLarge'
+        '401':
+          description: The access token is missing, malformed, invalid, or expired.
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+                const: Bearer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: unauthorized
         '422':
           description: The title or year does not satisfy validation rules.
           content:
@@ -345,6 +360,49 @@ paths:
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
 
+  /api/users/me:
+    get:
+      tags: [Authentication]
+      summary: Get the authenticated user
+      description: Returns the ID and email for the user identified by the access token.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Current user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+              example:
+                id: 42
+                email: sparrow@forest.test
+        '401':
+          description: The access token is missing, malformed, invalid, or expired.
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+                const: Bearer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: unauthorized
+        '404':
+          description: The account associated with the token no longer exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: user not found
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+
   /api/version:
     get:
       tags: [Information]
@@ -412,6 +470,12 @@ paths:
           $ref: '#/components/responses/MethodNotAllowed'
 
 components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
   parameters:
     Year:
       name: year
@@ -652,6 +716,18 @@ components:
           type: integer
           description: Access-token lifetime in seconds.
           const: 900
+    MeResponse:
+      type: object
+      additionalProperties: false
+      required: [id, email]
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+        email:
+          type: string
+          format: email
     About:
       type: object
       additionalProperties: false
