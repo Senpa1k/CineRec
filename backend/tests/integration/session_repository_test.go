@@ -128,6 +128,146 @@ func TestPostgresSessionRepositoryIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("rotate active session", func(t *testing.T) {
+		createdAt := now.Add(-time.Hour)
+		oldTokenHash := testTokenHash("rotate-active-old")
+		newTokenHash := testTokenHash("rotate-active-new")
+		oldSession := createTestSession(t, ctx, repo, user.ID, oldTokenHash, createdAt, now.Add(time.Hour), nil)
+		newSession := models.Session{
+			UserID:    user.ID,
+			TokenHash: newTokenHash,
+			CreatedAt: now,
+			ExpiresAt: now.Add(48 * time.Hour),
+		}
+
+		if err := repo.Rotate(ctx, oldTokenHash, newSession); err != nil {
+			t.Fatalf("rotate active session: %v", err)
+		}
+
+		if _, err := repo.GetByTokenHash(ctx, oldTokenHash); !errors.Is(err, models.ErrSessionNotFound) {
+			t.Fatalf("old token lookup got %v, want ErrSessionNotFound", err)
+		}
+		got, err := repo.GetByTokenHash(ctx, newTokenHash)
+		if err != nil {
+			t.Fatalf("get session by new token: %v", err)
+		}
+		if got.ID != oldSession.ID || got.UserID != user.ID || got.TokenHash != newTokenHash || !got.CreatedAt.Equal(createdAt) || !got.ExpiresAt.Equal(newSession.ExpiresAt) || got.RevokedAt != nil {
+			t.Fatalf("unexpected rotated session: got %+v, want same ID and creation time with updated token and expiration", got)
+		}
+	})
+
+	t.Run("rotation rejects inactive or mismatched sessions", func(t *testing.T) {
+		futureExpiry := now.Add(24 * time.Hour)
+		newSession := func(userID int, token string) models.Session {
+			return models.Session{
+				UserID:    userID,
+				TokenHash: testTokenHash(token),
+				CreatedAt: now,
+				ExpiresAt: futureExpiry,
+			}
+		}
+
+		revokedAt := now.Add(-time.Minute)
+		revokedHash := testTokenHash("rotate-revoked-old")
+		createTestSession(t, ctx, repo, user.ID, revokedHash, now.Add(-time.Hour), futureExpiry, &revokedAt)
+		if err := repo.Rotate(ctx, revokedHash, newSession(user.ID, "rotate-revoked-new")); !errors.Is(err, models.ErrSessionNotFound) {
+			t.Errorf("revoked session rotation got %v, want ErrSessionNotFound", err)
+		}
+
+		expiredHash := testTokenHash("rotate-expired-old")
+		createTestSession(t, ctx, repo, user.ID, expiredHash, now.Add(-48*time.Hour), now.Add(-24*time.Hour), nil)
+		if err := repo.Rotate(ctx, expiredHash, newSession(user.ID, "rotate-expired-new")); !errors.Is(err, models.ErrSessionNotFound) {
+			t.Errorf("expired session rotation got %v, want ErrSessionNotFound", err)
+		}
+
+		wrongOwnerHash := testTokenHash("rotate-wrong-owner-old")
+		createTestSession(t, ctx, repo, user.ID, wrongOwnerHash, now.Add(-time.Hour), futureExpiry, nil)
+		if err := repo.Rotate(ctx, wrongOwnerHash, newSession(otherUser.ID, "rotate-wrong-owner-new")); !errors.Is(err, models.ErrSessionNotFound) {
+			t.Errorf("wrong owner rotation got %v, want ErrSessionNotFound", err)
+		}
+		if _, err := repo.GetByTokenHash(ctx, wrongOwnerHash); err != nil {
+			t.Errorf("wrong owner attempt changed old session: %v", err)
+		}
+
+		if err := repo.Rotate(ctx, testTokenHash("unused"), newSession(0, "rotate-invalid-user")); !errors.Is(err, models.ErrInvalidID) {
+			t.Errorf("invalid user ID got %v, want ErrInvalidID", err)
+		}
+
+		invalidExpiry := newSession(user.ID, "rotate-expired-new-token")
+		invalidExpiry.ExpiresAt = now
+		if err := repo.Rotate(ctx, testTokenHash("unused-expiry"), invalidExpiry); err == nil {
+			t.Error("rotation with an expiration in the past succeeded")
+		}
+	})
+
+	t.Run("only one concurrent rotation succeeds", func(t *testing.T) {
+		oldTokenHash := testTokenHash("rotate-concurrent-old")
+		createdAt := now.Add(-time.Hour)
+		oldSession := createTestSession(t, ctx, repo, user.ID, oldTokenHash, createdAt, now.Add(time.Hour), nil)
+		newHashes := [2][32]byte{
+			testTokenHash("rotate-concurrent-new-one"),
+			testTokenHash("rotate-concurrent-new-two"),
+		}
+
+		type rotateResult struct {
+			tokenHash [32]byte
+			err       error
+		}
+		start := make(chan struct{})
+		results := make(chan rotateResult, len(newHashes))
+		for _, tokenHash := range newHashes {
+			go func(tokenHash [32]byte) {
+				<-start
+				results <- rotateResult{
+					tokenHash: tokenHash,
+					err: repo.Rotate(ctx, oldTokenHash, models.Session{
+						UserID:    user.ID,
+						TokenHash: tokenHash,
+						CreatedAt: now,
+						ExpiresAt: now.Add(48 * time.Hour),
+					}),
+				}
+			}(tokenHash)
+		}
+		close(start)
+
+		var successfulHash [32]byte
+		successes := 0
+		for range len(newHashes) {
+			result := <-results
+			if result.err == nil {
+				successes++
+				successfulHash = result.tokenHash
+				continue
+			}
+			if !errors.Is(result.err, models.ErrSessionNotFound) {
+				t.Errorf("concurrent rotation got unexpected error: %v", result.err)
+			}
+		}
+		if successes != 1 {
+			t.Fatalf("got %d successful rotations, want exactly one", successes)
+		}
+
+		if _, err := repo.GetByTokenHash(ctx, oldTokenHash); !errors.Is(err, models.ErrSessionNotFound) {
+			t.Fatalf("old token lookup got %v, want ErrSessionNotFound", err)
+		}
+		got, err := repo.GetByTokenHash(ctx, successfulHash)
+		if err != nil {
+			t.Fatalf("get session by winning token: %v", err)
+		}
+		if got.ID != oldSession.ID || !got.CreatedAt.Equal(createdAt) {
+			t.Fatalf("concurrent rotation changed session identity or creation time: %+v", got)
+		}
+		for _, tokenHash := range newHashes {
+			if tokenHash == successfulHash {
+				continue
+			}
+			if _, err := repo.GetByTokenHash(ctx, tokenHash); !errors.Is(err, models.ErrSessionNotFound) {
+				t.Errorf("losing token lookup got %v, want ErrSessionNotFound", err)
+			}
+		}
+	})
+
 	t.Run("revoke one session", func(t *testing.T) {
 		got, err := repo.GetByTokenHash(ctx, old.TokenHash)
 		if err != nil {

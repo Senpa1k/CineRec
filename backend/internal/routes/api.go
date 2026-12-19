@@ -35,6 +35,7 @@ func NewAPIHandler(services handlers.Services) http.Handler {
 	mux.HandleFunc("GET /api/about_native", about)
 	mux.HandleFunc("POST /api/auth/register", server.Register)
 	mux.HandleFunc("POST /api/auth/login", server.Login)
+	mux.HandleFunc("POST /api/auth/refresh", server.Refresh)
 
 	return withMiddleware(mux)
 }

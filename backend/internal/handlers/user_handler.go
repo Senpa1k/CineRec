@@ -18,15 +18,26 @@ type UserRequest struct {
 type UserResponse struct {
 	ID        int       `json:"id"`
 	Email     string    `json:"email"`
-	CreatedAt time.Time `json:"createdAt"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type LoginResponse struct {
-	AccessToken  string       `json:"accessToken"`
-	RefreshToken string       `json:"refreshToken"`
-	TokenType    string       `json:"tokenType"`
-	ExpiresIn    int          `json:"expiresIn"`
+	AccessToken  string       `json:"access_token"`
+	RefreshToken string       `json:"refresh_token"`
+	TokenType    string       `json:"token_type"`
+	ExpiresIn    int          `json:"expires_in"`
 	User         UserResponse `json:"user"`
+}
+
+type RefreshRequest struct {
+	RefreshToken string `json:"refresh_token"`
+}
+
+type RefreshResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int    `json:"expires_in"`
 }
 
 func (h *Server) Register(w http.ResponseWriter, r *http.Request) {
@@ -91,6 +102,44 @@ func (h *Server) Login(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (h *Server) Refresh(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+
+	req, err := httpx.ReadJSON[RefreshRequest](w, r)
+	if err != nil {
+		httpx.WriteReadError(w, err)
+		return
+	}
+
+	if req.RefreshToken == "" {
+		httpx.WriteError(w, http.StatusBadRequest, "refresh token empty")
+		return
+	}
+
+	res, err := h.services.Refresh(r.Context(), req.RefreshToken)
+	if r.Context().Err() != nil {
+		return
+	}
+
+	if err != nil {
+		switch {
+		case errors.Is(err, models.ErrInvalidRefreshToken):
+			httpx.WriteError(w, http.StatusUnauthorized, "invalid refresh token")
+
+		default:
+			slog.Error("failed to refresh session", "error", err)
+			httpx.WriteError(w, http.StatusInternalServerError, "internal server error")
+		}
+
+		return
+	}
+
+	if err = httpx.WriteJSON(w, http.StatusOK, toRefreshResponse(res)); err != nil {
+		slog.Error("failed to write JSON", "error", err)
+	}
+
+}
+
 func toUserResponse(user models.User) UserResponse {
 	return UserResponse{ID: user.ID, Email: user.Email, CreatedAt: user.CreatedAt}
 }
@@ -102,5 +151,14 @@ func toLoginResponse(result models.LoginResult) LoginResponse {
 		TokenType:    "Bearer",
 		ExpiresIn:    result.ExpiresIn,
 		User:         toUserResponse(result.User),
+	}
+}
+
+func toRefreshResponse(result models.LoginResult) RefreshResponse {
+	return RefreshResponse{
+		AccessToken:  result.AccessToken,
+		RefreshToken: result.RefreshToken,
+		TokenType:    "Bearer",
+		ExpiresIn:    result.ExpiresIn,
 	}
 }

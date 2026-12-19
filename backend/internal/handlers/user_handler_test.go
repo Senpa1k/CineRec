@@ -18,8 +18,10 @@ import (
 type fakeUserService struct {
 	Movies
 	result          models.User
+	refreshResult   models.LoginResult
 	err             error
 	email, password string
+	refreshToken    string
 	calls           int
 }
 
@@ -37,6 +39,18 @@ func (f *fakeUserService) Login(_ context.Context, email, password string) (mode
 		return models.LoginResult{}, f.err
 	}
 	return models.LoginResult{User: f.result, AccessToken: "test-access-token", RefreshToken: "test-refresh-token", ExpiresIn: 900}, nil
+}
+
+func (f *fakeUserService) Refresh(_ context.Context, refreshToken string) (models.LoginResult, error) {
+	f.calls++
+	f.refreshToken = refreshToken
+	if f.err != nil {
+		return models.LoginResult{}, f.err
+	}
+	if f.refreshResult.AccessToken != "" || f.refreshResult.RefreshToken != "" {
+		return f.refreshResult, nil
+	}
+	return models.LoginResult{AccessToken: "new-access-token", RefreshToken: "new-refresh-token", ExpiresIn: 900}, nil
 }
 func TestUserHandlerContracts(t *testing.T) {
 	const body = `{"email":"sparrow@forest.test","password":"forest-example-password"}`
@@ -96,7 +110,7 @@ func TestUserHandlerContracts(t *testing.T) {
 					t.Fatal(err)
 				}
 				if tc.login {
-					if len(got) != 5 || got["accessToken"] != "test-access-token" || got["refreshToken"] != "test-refresh-token" || got["tokenType"] != "Bearer" || got["expiresIn"] != float64(900) {
+					if len(got) != 5 || got["access_token"] != "test-access-token" || got["refresh_token"] != "test-refresh-token" || got["token_type"] != "Bearer" || got["expires_in"] != float64(900) {
 						t.Fatal("invalid login response contract")
 					}
 					if res.Header().Get("Cache-Control") != "no-store" {
@@ -110,17 +124,79 @@ func TestUserHandlerContracts(t *testing.T) {
 				} else if res.Header().Get("Cache-Control") == "no-store" {
 					t.Fatal("registration cache contract unexpectedly changed")
 				}
-				if len(got) != 3 || got["id"] != float64(1) || got["email"] != "sparrow@forest.test" || got["createdAt"] != "2026-12-14T10:00:00Z" {
+				if len(got) != 3 || got["id"] != float64(1) || got["email"] != "sparrow@forest.test" || got["created_at"] != "2026-12-14T10:00:00Z" {
 					t.Fatalf("unexpected public response: %s", res.Body.String())
 				}
 			} else if tc.message != "" {
-				if strings.Contains(res.Body.String(), "test-access-token") || strings.Contains(res.Body.String(), "test-refresh-token") || strings.Contains(res.Body.String(), `"accessToken"`) || strings.Contains(res.Body.String(), `"refreshToken"`) {
+				if strings.Contains(res.Body.String(), "test-access-token") || strings.Contains(res.Body.String(), "test-refresh-token") || strings.Contains(res.Body.String(), `"access_token"`) || strings.Contains(res.Body.String(), `"refresh_token"`) {
 					t.Fatal("token returned on failure")
 				}
 				var got map[string]string
 				if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || got["message"] != tc.message {
 					t.Fatalf("unexpected error response: %s", res.Body.String())
 				}
+			}
+		})
+	}
+}
+
+func TestRefreshHandlerContracts(t *testing.T) {
+	const validToken = "valid-refresh-token"
+	dbErr := errors.New("postgres-private-error-marker")
+	for _, tc := range []struct {
+		name        string
+		body        string
+		serviceErr  error
+		status      int
+		message     string
+		wantCalls   int
+		wantToken   string
+		wantSuccess bool
+	}{
+		{name: "success", body: `{"refresh_token":"` + validToken + `"}`, status: http.StatusOK, wantCalls: 1, wantToken: validToken, wantSuccess: true},
+		{name: "empty body", body: "", status: http.StatusBadRequest, message: "invalid request body"},
+		{name: "malformed JSON", body: "{", status: http.StatusBadRequest, message: "invalid request body"},
+		{name: "missing refresh token", body: `{}`, status: http.StatusBadRequest, message: "refresh token empty"},
+		{name: "empty refresh token", body: `{"refresh_token":""}`, status: http.StatusBadRequest, message: "refresh token empty"},
+		{name: "invalid token", body: `{"refresh_token":"` + validToken + `"}`, serviceErr: models.ErrInvalidRefreshToken, status: http.StatusUnauthorized, message: "invalid refresh token", wantCalls: 1, wantToken: validToken},
+		{name: "expired session", body: `{"refresh_token":"` + validToken + `"}`, serviceErr: models.ErrInvalidRefreshToken, status: http.StatusUnauthorized, message: "invalid refresh token", wantCalls: 1, wantToken: validToken},
+		{name: "revoked session", body: `{"refresh_token":"` + validToken + `"}`, serviceErr: models.ErrInvalidRefreshToken, status: http.StatusUnauthorized, message: "invalid refresh token", wantCalls: 1, wantToken: validToken},
+		{name: "reused old token", body: `{"refresh_token":"` + validToken + `"}`, serviceErr: models.ErrInvalidRefreshToken, status: http.StatusUnauthorized, message: "invalid refresh token", wantCalls: 1, wantToken: validToken},
+		{name: "storage unavailable", body: `{"refresh_token":"` + validToken + `"}`, serviceErr: fmt.Errorf("refresh repository: %w", dbErr), status: http.StatusInternalServerError, message: "internal server error", wantCalls: 1, wantToken: validToken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &fakeUserService{err: tc.serviceErr}
+			h := NewServer(svc)
+			req := httptest.NewRequest(http.MethodPost, "/api/auth/refresh", strings.NewReader(tc.body))
+			res := httptest.NewRecorder()
+			h.Refresh(res, req)
+
+			if res.Code != tc.status {
+				t.Fatalf("status = %d, want %d; body=%s", res.Code, tc.status, res.Body.String())
+			}
+			if svc.calls != tc.wantCalls || svc.refreshToken != tc.wantToken {
+				t.Fatalf("refresh calls/token = %d/%q, want %d/%q", svc.calls, svc.refreshToken, tc.wantCalls, tc.wantToken)
+			}
+			if res.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("Cache-Control = %q, want no-store", res.Header().Get("Cache-Control"))
+			}
+			if tc.wantSuccess {
+				var got map[string]any
+				if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil {
+					t.Fatal(err)
+				}
+				if len(got) != 4 || got["access_token"] != "new-access-token" || got["refresh_token"] != "new-refresh-token" || got["token_type"] != "Bearer" || got["expires_in"] != float64(900) {
+					t.Fatalf("unexpected refresh response: %s", res.Body.String())
+				}
+				return
+			}
+			if strings.Contains(res.Body.String(), validToken) || strings.Contains(res.Body.String(), "new-access-token") || strings.Contains(res.Body.String(), "new-refresh-token") || strings.Contains(res.Body.String(), dbErr.Error()) {
+				t.Fatal("error response leaked a refresh token, access token, or internal storage error")
+			}
+
+			var got map[string]string
+			if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || got["message"] != tc.message {
+				t.Fatalf("unexpected error response: %s", res.Body.String())
 			}
 		})
 	}

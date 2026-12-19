@@ -22,9 +22,17 @@ type userRepoStub struct {
 }
 
 type sessionRepoStub struct {
-	created     *models.Session
-	createErr   error
-	createCalls int
+	created        *models.Session
+	foundSession   *models.Session
+	rotated        *models.Session
+	createErr      error
+	lookupErr      error
+	rotateErr      error
+	createCalls    int
+	lookupCalls    int
+	rotateCalls    int
+	lookupHash     [32]byte
+	rotatedOldHash [32]byte
 }
 
 func (r *sessionRepoStub) Create(_ context.Context, session *models.Session) error {
@@ -32,6 +40,19 @@ func (r *sessionRepoStub) Create(_ context.Context, session *models.Session) err
 	copy := *session
 	r.created = &copy
 	return r.createErr
+}
+
+func (r *sessionRepoStub) GetByTokenHash(_ context.Context, tokenHash [32]byte) (*models.Session, error) {
+	r.lookupCalls++
+	r.lookupHash = tokenHash
+	return r.foundSession, r.lookupErr
+}
+
+func (r *sessionRepoStub) Rotate(_ context.Context, oldTokenHash [32]byte, newSession models.Session) error {
+	r.rotateCalls++
+	r.rotatedOldHash = oldTokenHash
+	r.rotated = &newSession
+	return r.rotateErr
 }
 
 func (r *userRepoStub) Create(_ context.Context, u models.User) (models.User, error) {
@@ -294,4 +315,89 @@ func TestUserServiceLogin(t *testing.T) {
 			t.Fatalf("persistence failure returned tokens or lost error: result=%+v err=%v", got, err)
 		}
 	})
+}
+
+func TestUserServiceRefreshClassifiesInvalidTokens(t *testing.T) {
+	validToken, err := security.GenerateRefreshToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	storeErr := errors.New("postgres unavailable")
+
+	for _, tc := range []struct {
+		name      string
+		token     string
+		session   *models.Session
+		lookupErr error
+		rotateErr error
+		wantErr   error
+	}{
+		{name: "malformed token", token: "malformed", wantErr: models.ErrInvalidRefreshToken},
+		{name: "unknown token", token: validToken, lookupErr: models.ErrSessionNotFound, wantErr: models.ErrInvalidRefreshToken},
+		{name: "revoked session", token: validToken, session: &models.Session{UserID: 1, ExpiresAt: now.Add(time.Hour), RevokedAt: &now}, wantErr: models.ErrInvalidRefreshToken},
+		{name: "expired session", token: validToken, session: &models.Session{UserID: 1, ExpiresAt: now.Add(-time.Second)}, wantErr: models.ErrInvalidRefreshToken},
+		{name: "concurrent rotation lost", token: validToken, session: &models.Session{UserID: 1, ExpiresAt: now.Add(time.Hour)}, rotateErr: models.ErrSessionNotFound, wantErr: models.ErrInvalidRefreshToken},
+		{name: "storage failure remains internal", token: validToken, lookupErr: storeErr, wantErr: storeErr},
+		{name: "rotation storage failure remains internal", token: validToken, session: &models.Session{UserID: 1, ExpiresAt: now.Add(time.Hour)}, rotateErr: storeErr, wantErr: storeErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sessions := &sessionRepoStub{foundSession: tc.session, lookupErr: tc.lookupErr, rotateErr: tc.rotateErr}
+			svc, err := NewUserService(&userRepoStub{}, &tokenIssuerStub{}, sessions, time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = svc.Refresh(context.Background(), tc.token)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Refresh error = %v, want errors.Is(_, %v)", err, tc.wantErr)
+			}
+			if errors.Is(err, models.ErrInvalidRefreshToken) && err.Error() != models.ErrInvalidRefreshToken.Error() {
+				t.Fatalf("invalid-token error exposed internal detail: %v", err)
+			}
+		})
+	}
+}
+
+func TestUserServiceRefreshRotatesSession(t *testing.T) {
+	oldToken, err := security.GenerateRefreshToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldHash, err := security.HashRefreshToken(oldToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createdAt := time.Now().Add(-time.Hour)
+	sessions := &sessionRepoStub{foundSession: &models.Session{
+		ID:        17,
+		UserID:    42,
+		TokenHash: oldHash,
+		CreatedAt: createdAt,
+		ExpiresAt: time.Now().Add(time.Hour),
+	}}
+	issuer := &tokenIssuerStub{}
+	ttl := 24 * time.Hour
+	svc, err := NewUserService(&userRepoStub{}, issuer, sessions, ttl)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := svc.Refresh(context.Background(), oldToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newHash, err := security.HashRefreshToken(got.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AccessToken != "test-access-token" || got.RefreshToken == oldToken || got.ExpiresIn != 900 {
+		t.Fatalf("unexpected refresh result: %+v", got)
+	}
+	if sessions.lookupCalls != 1 || sessions.lookupHash != oldHash || sessions.rotateCalls != 1 || sessions.rotatedOldHash != oldHash {
+		t.Fatalf("unexpected repository calls: lookups=%d rotates=%d", sessions.lookupCalls, sessions.rotateCalls)
+	}
+	if sessions.rotated == nil || sessions.rotated.UserID != 42 || sessions.rotated.TokenHash != newHash || sessions.rotated.CreatedAt.IsZero() || sessions.rotated.ExpiresAt.Sub(sessions.rotated.CreatedAt) != ttl {
+		t.Fatalf("repository received incorrect rotated session: %+v", sessions.rotated)
+	}
 }
