@@ -360,6 +360,76 @@ paths:
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
 
+  /api/auth/logout:
+    post:
+      tags: [Authentication]
+      summary: Log out the refresh-token session
+      description: >-
+        Revokes the session identified by the supplied refresh token. Repeating
+        the request for an already-revoked or unknown session is safe and still
+        returns 204. This route does not require an access token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+            example:
+              refresh_token: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8
+      responses:
+        '204':
+          description: The session is revoked or was already absent.
+        '400':
+          description: The request body is malformed or has no refresh token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: refresh token empty
+        '401':
+          description: The refresh token format is invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: invalid refresh token
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+
+  /api/auth/logout-all:
+    post:
+      tags: [Authentication]
+      summary: Log out all sessions
+      description: Revokes all sessions owned by the authenticated user.
+      security:
+        - BearerAuth: []
+      responses:
+        '204':
+          description: All of the user's sessions are revoked.
+        '401':
+          description: The access token is missing, malformed, invalid, or expired.
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+                const: Bearer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: unauthorized
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+
   /api/users/me:
     get:
       tags: [Authentication]
@@ -698,6 +768,14 @@ components:
         refresh_token:
           type: string
           description: Opaque refresh token issued by the login or refresh endpoint.
+    LogoutRequest:
+      type: object
+      additionalProperties: false
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+          description: Refresh token whose session should be revoked.
     RefreshResponse:
       type: object
       additionalProperties: false

@@ -36,6 +36,8 @@ type SessionRepository interface {
 	Create(ctx context.Context, session *models.Session) error
 	GetByTokenHash(ctx context.Context, tokenHash [32]byte) (*models.Session, error)
 	Rotate(ctx context.Context, oldTokenHash [32]byte, newSession models.Session) error
+	RevokeByTokenHash(ctx context.Context, tokenHash [32]byte) error
+	RevokeAllByUserID(ctx context.Context, userID int) error
 }
 
 type UserService struct {
@@ -204,6 +206,42 @@ func (s *UserService) Login(ctx context.Context, email, password string) (models
 	}
 
 	return loginRes, nil
+}
+
+func (s *UserService) Logout(ctx context.Context, refreshToken string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	refreshTokenHash, err := security.HashRefreshToken(refreshToken)
+	if err != nil {
+		return models.ErrInvalidRefreshToken
+	}
+
+	if err := s.sessionRepo.RevokeByTokenHash(ctx, refreshTokenHash); err != nil {
+		if errors.Is(err, models.ErrSessionNotFound) {
+			// Logout is idempotent: the session may already be revoked or gone.
+			return nil
+		}
+		return err
+	}
+
+	return nil
+}
+
+func (s *UserService) LogoutAll(ctx context.Context, userID int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	if userID < 1 {
+		return models.ErrInvalidID
+	}
+
+	if err := s.sessionRepo.RevokeAllByUserID(ctx, userID); err != nil {
+		return err
+	}
+
+	return nil
 }
 
 func (s *UserService) Refresh(ctx context.Context, refreshToken string) (models.LoginResult, error) {

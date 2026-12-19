@@ -25,17 +25,23 @@ type userRepoStub struct {
 }
 
 type sessionRepoStub struct {
-	created        *models.Session
-	foundSession   *models.Session
-	rotated        *models.Session
-	createErr      error
-	lookupErr      error
-	rotateErr      error
-	createCalls    int
-	lookupCalls    int
-	rotateCalls    int
-	lookupHash     [32]byte
-	rotatedOldHash [32]byte
+	created         *models.Session
+	foundSession    *models.Session
+	rotated         *models.Session
+	createErr       error
+	lookupErr       error
+	rotateErr       error
+	revokeHashErr   error
+	revokeAllErr    error
+	createCalls     int
+	lookupCalls     int
+	rotateCalls     int
+	revokeHashCalls int
+	revokeAllCalls  int
+	lookupHash      [32]byte
+	rotatedOldHash  [32]byte
+	revokedHash     [32]byte
+	revokedUserID   int
 }
 
 func (r *sessionRepoStub) Create(_ context.Context, session *models.Session) error {
@@ -56,6 +62,18 @@ func (r *sessionRepoStub) Rotate(_ context.Context, oldTokenHash [32]byte, newSe
 	r.rotatedOldHash = oldTokenHash
 	r.rotated = &newSession
 	return r.rotateErr
+}
+
+func (r *sessionRepoStub) RevokeByTokenHash(_ context.Context, tokenHash [32]byte) error {
+	r.revokeHashCalls++
+	r.revokedHash = tokenHash
+	return r.revokeHashErr
+}
+
+func (r *sessionRepoStub) RevokeAllByUserID(_ context.Context, userID int) error {
+	r.revokeAllCalls++
+	r.revokedUserID = userID
+	return r.revokeAllErr
 }
 
 func (r *userRepoStub) Create(_ context.Context, u models.User) (models.User, error) {
@@ -445,5 +463,74 @@ func TestUserServiceRefreshRotatesSession(t *testing.T) {
 	}
 	if sessions.rotated == nil || sessions.rotated.UserID != 42 || sessions.rotated.TokenHash != newHash || sessions.rotated.CreatedAt.IsZero() || sessions.rotated.ExpiresAt.Sub(sessions.rotated.CreatedAt) != ttl {
 		t.Fatalf("repository received incorrect rotated session: %+v", sessions.rotated)
+	}
+}
+
+func TestUserServiceLogout(t *testing.T) {
+	refreshToken, err := security.GenerateRefreshToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantHash, err := security.HashRefreshToken(refreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := &sessionRepoStub{}
+	svc, err := NewUserService(&userRepoStub{}, &tokenIssuerStub{}, sessions, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.Logout(context.Background(), refreshToken); err != nil {
+		t.Fatalf("Logout: %v", err)
+	}
+	if sessions.revokeHashCalls != 1 || sessions.revokedHash != wantHash || sessions.lookupCalls != 0 {
+		t.Fatalf("unexpected repository calls: revoke=%d hash=%x lookup=%d", sessions.revokeHashCalls, sessions.revokedHash, sessions.lookupCalls)
+	}
+
+	if err := svc.Logout(context.Background(), "malformed-token"); !errors.Is(err, models.ErrInvalidRefreshToken) {
+		t.Fatalf("malformed token error = %v, want ErrInvalidRefreshToken", err)
+	}
+	if sessions.revokeHashCalls != 1 {
+		t.Fatalf("malformed token reached repository: calls=%d, want 1", sessions.revokeHashCalls)
+	}
+
+	sessions.revokeHashErr = models.ErrSessionNotFound
+	if err := svc.Logout(context.Background(), refreshToken); err != nil {
+		t.Fatalf("repeated Logout must be idempotent, got %v", err)
+	}
+
+	storeErr := errors.New("postgres unavailable")
+	sessions.revokeHashErr = storeErr
+	if err := svc.Logout(context.Background(), refreshToken); !errors.Is(err, storeErr) {
+		t.Fatalf("storage error = %v, want %v", err, storeErr)
+	}
+}
+
+func TestUserServiceLogoutAll(t *testing.T) {
+	sessions := &sessionRepoStub{}
+	svc, err := NewUserService(&userRepoStub{}, &tokenIssuerStub{}, sessions, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.LogoutAll(context.Background(), 42); err != nil {
+		t.Fatalf("LogoutAll: %v", err)
+	}
+	if sessions.revokeAllCalls != 1 || sessions.revokedUserID != 42 {
+		t.Fatalf("repository calls/user ID = %d/%d, want 1/42", sessions.revokeAllCalls, sessions.revokedUserID)
+	}
+
+	if err := svc.LogoutAll(context.Background(), 0); !errors.Is(err, models.ErrInvalidID) {
+		t.Fatalf("invalid user ID error = %v, want ErrInvalidID", err)
+	}
+	if sessions.revokeAllCalls != 1 {
+		t.Fatalf("invalid user ID reached repository: calls=%d, want 1", sessions.revokeAllCalls)
+	}
+
+	storeErr := errors.New("postgres unavailable")
+	sessions.revokeAllErr = storeErr
+	if err := svc.LogoutAll(context.Background(), 42); !errors.Is(err, storeErr) {
+		t.Fatalf("storage error = %v, want %v", err, storeErr)
 	}
 }
