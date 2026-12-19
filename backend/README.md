@@ -36,6 +36,8 @@ The OpenAPI contract for the currently registered HTTP endpoints is in [`openapi
 - `POST /api/auth/register` creates an account from `{"email":"...","password":"..."}`.
 - `POST /api/auth/login` verifies credentials and returns an HS256 access token (15 minutes), a refresh token, `token_type`, `expires_in` in seconds and public user data. The refresh token is stored as a SHA-256 hash with the configured session lifetime. Set `JWT_SECRET` to the Base64 encoding of at least 32 cryptographically random bytes in the local `.env` (for example, generate with `openssl rand -base64 32`).
 - `POST /api/auth/refresh` accepts `{"refresh_token":"..."}` and rotates the refresh token, returning new access and refresh tokens. Invalid, expired, revoked, or reused refresh tokens return `401`.
+- `POST /api/auth/logout` accepts `{"refresh_token":"..."}` and revokes that session. It does not require an access token and returns `204` even if the session was already revoked or is unknown.
+- `POST /api/auth/logout-all` requires `Authorization: Bearer <access-token>`, revokes all sessions for that user and returns `204`.
 - `GET /api/users/me` requires `Authorization: Bearer <access-token>` and returns the authenticated user's `id` and `email`.
 The catalog and users are stored in PostgreSQL.
 

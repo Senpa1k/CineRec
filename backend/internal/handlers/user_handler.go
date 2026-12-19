@@ -39,6 +39,10 @@ type RefreshRequest struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
+type LogoutRequest struct {
+	RefreshToken string `json:"refresh_token"`
+}
+
 type RefreshResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
@@ -175,6 +179,58 @@ func (h *Server) Refresh(w http.ResponseWriter, r *http.Request) {
 		slog.Error("failed to write JSON", "error", err)
 	}
 
+}
+
+func (h *Server) Logout(w http.ResponseWriter, r *http.Request) {
+	req, err := httpx.ReadJSON[LogoutRequest](w, r)
+	if err != nil {
+		httpx.WriteReadError(w, err)
+		return
+	}
+	if req.RefreshToken == "" {
+		httpx.WriteError(w, http.StatusBadRequest, "refresh token empty")
+		return
+	}
+
+	if err := h.services.Logout(r.Context(), req.RefreshToken); r.Context().Err() != nil {
+		return
+	} else if err != nil {
+		switch {
+		case errors.Is(err, models.ErrInvalidRefreshToken):
+			httpx.WriteError(w, http.StatusUnauthorized, "invalid refresh token")
+		default:
+			slog.Error("failed to logout session", "error", err)
+			httpx.WriteError(w, http.StatusInternalServerError, "internal server error")
+		}
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Server) LogoutAll(w http.ResponseWriter, r *http.Request) {
+	userID, ok := authctx.UserIDFromContext(r.Context())
+	if !ok {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		httpx.WriteError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	if err := h.services.LogoutAll(r.Context(), userID); r.Context().Err() != nil {
+		return
+	} else if err != nil {
+		switch {
+		case errors.Is(err, models.ErrInvalidID):
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			httpx.WriteError(w, http.StatusUnauthorized, "unauthorized")
+		default:
+			slog.Error("failed to logout all sessions", "error", err)
+			httpx.WriteError(w, http.StatusInternalServerError, "internal server error")
+		}
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func toUserResponse(user models.User) UserResponse {

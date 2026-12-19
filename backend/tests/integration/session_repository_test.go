@@ -268,6 +268,35 @@ func TestPostgresSessionRepositoryIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("revoke by token hash", func(t *testing.T) {
+		activeHash := testTokenHash("revoke-by-token-hash-active")
+		createTestSession(t, ctx, repo, user.ID, activeHash, now.Add(-time.Hour), now.Add(time.Hour), nil)
+		if err := repo.RevokeByTokenHash(ctx, activeHash); err != nil {
+			t.Fatalf("revoke active session by token hash: %v", err)
+		}
+		got, err := repo.GetByTokenHash(ctx, activeHash)
+		if err != nil || got.RevokedAt == nil {
+			t.Fatalf("session was not revoked: session=%+v err=%v", got, err)
+		}
+		if err := repo.RevokeByTokenHash(ctx, activeHash); !errors.Is(err, models.ErrSessionNotFound) {
+			t.Fatalf("revoke already revoked session got %v, want ErrSessionNotFound", err)
+		}
+
+		expiredHash := testTokenHash("revoke-by-token-hash-expired")
+		createTestSession(t, ctx, repo, user.ID, expiredHash, now.Add(-48*time.Hour), now.Add(-24*time.Hour), nil)
+		if err := repo.RevokeByTokenHash(ctx, expiredHash); err != nil {
+			t.Fatalf("revoke expired session by token hash: %v", err)
+		}
+		got, err = repo.GetByTokenHash(ctx, expiredHash)
+		if err != nil || got.RevokedAt == nil {
+			t.Fatalf("expired session was not marked revoked: session=%+v err=%v", got, err)
+		}
+
+		if err := repo.RevokeByTokenHash(ctx, testTokenHash("revoke-by-token-hash-missing")); !errors.Is(err, models.ErrSessionNotFound) {
+			t.Fatalf("revoke missing token hash got %v, want ErrSessionNotFound", err)
+		}
+	})
+
 	t.Run("revoke one session", func(t *testing.T) {
 		got, err := repo.GetByTokenHash(ctx, old.TokenHash)
 		if err != nil {

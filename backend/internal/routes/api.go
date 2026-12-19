@@ -36,6 +36,8 @@ func NewAPIHandler(services handlers.Services, verifier AccessTokenVerifier) htt
 	mux.HandleFunc("POST /api/auth/register", server.Register)
 	mux.HandleFunc("POST /api/auth/login", server.Login)
 	mux.HandleFunc("POST /api/auth/refresh", server.Refresh)
+	mux.HandleFunc("POST /api/auth/logout", server.Logout)
+	mux.Handle("POST /api/auth/logout-all", requireAccessToken(verifier)(http.HandlerFunc(server.LogoutAll)))
 	mux.Handle("GET /api/users/me", requireAccessToken(verifier)(http.HandlerFunc(server.Me)))
 
 	return withMiddleware(mux)

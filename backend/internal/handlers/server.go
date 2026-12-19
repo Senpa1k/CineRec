@@ -18,6 +18,8 @@ type User interface {
 	GetByID(ctx context.Context, id int) (models.User, error)
 
 	Login(ctx context.Context, email, password string) (models.LoginResult, error)
+	Logout(ctx context.Context, refreshToken string) error
+	LogoutAll(ctx context.Context, userID int) error
 
 	Refresh(ctx context.Context, refreshToken string) (models.LoginResult, error)
 }

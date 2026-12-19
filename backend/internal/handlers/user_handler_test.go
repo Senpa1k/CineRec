@@ -26,6 +26,9 @@ type fakeUserService struct {
 	refreshToken    string
 	userID          int
 	getByIDCalls    int
+	logoutCalls     int
+	logoutAllCalls  int
+	logoutUserID    int
 	calls           int
 }
 
@@ -61,6 +64,18 @@ func (f *fakeUserService) Refresh(_ context.Context, refreshToken string) (model
 		return f.refreshResult, nil
 	}
 	return models.LoginResult{AccessToken: "new-access-token", RefreshToken: "new-refresh-token", ExpiresIn: 900}, nil
+}
+
+func (f *fakeUserService) Logout(_ context.Context, refreshToken string) error {
+	f.logoutCalls++
+	f.refreshToken = refreshToken
+	return f.err
+}
+
+func (f *fakeUserService) LogoutAll(_ context.Context, userID int) error {
+	f.logoutAllCalls++
+	f.logoutUserID = userID
+	return f.err
 }
 func TestUserHandlerContracts(t *testing.T) {
 	const body = `{"email":"sparrow@forest.test","password":"forest-example-password"}`
@@ -255,6 +270,105 @@ func TestMeHandler(t *testing.T) {
 			}
 			if res.Header().Get("Content-Type") != "application/json" {
 				t.Fatalf("Content-Type = %q, want application/json", res.Header().Get("Content-Type"))
+			}
+		})
+	}
+}
+
+func TestLogoutHandlerContracts(t *testing.T) {
+	const validToken = "opaque-refresh-token"
+	dbErr := errors.New("postgres-private-error-marker")
+	for _, tc := range []struct {
+		name       string
+		body       string
+		serviceErr error
+		status     int
+		message    string
+		wantCalls  int
+	}{
+		{name: "success", body: `{"refresh_token":"` + validToken + `"}`, status: http.StatusNoContent, wantCalls: 1},
+		{name: "empty body", body: "", status: http.StatusBadRequest, message: "invalid request body"},
+		{name: "malformed JSON", body: "{", status: http.StatusBadRequest, message: "invalid request body"},
+		{name: "missing refresh token", body: `{}`, status: http.StatusBadRequest, message: "refresh token empty"},
+		{name: "invalid refresh token", body: `{"refresh_token":"` + validToken + `"}`, serviceErr: models.ErrInvalidRefreshToken, status: http.StatusUnauthorized, message: "invalid refresh token", wantCalls: 1},
+		{name: "storage failure", body: `{"refresh_token":"` + validToken + `"}`, serviceErr: fmt.Errorf("revoke session: %w", dbErr), status: http.StatusInternalServerError, message: "internal server error", wantCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &fakeUserService{err: tc.serviceErr}
+			h := NewServer(svc)
+			req := httptest.NewRequest(http.MethodPost, "/api/auth/logout", strings.NewReader(tc.body))
+			res := httptest.NewRecorder()
+			h.Logout(res, req)
+
+			if res.Code != tc.status || svc.logoutCalls != tc.wantCalls {
+				t.Fatalf("status/calls = %d/%d, want %d/%d; body=%s", res.Code, svc.logoutCalls, tc.status, tc.wantCalls, res.Body.String())
+			}
+			if tc.status == http.StatusNoContent {
+				if res.Body.Len() != 0 {
+					t.Fatalf("204 response body is not empty: %q", res.Body.String())
+				}
+				if svc.refreshToken != validToken {
+					t.Fatalf("refresh token = %q, want %q", svc.refreshToken, validToken)
+				}
+				return
+			}
+			if strings.Contains(res.Body.String(), validToken) || strings.Contains(res.Body.String(), dbErr.Error()) {
+				t.Fatal("error response leaked refresh token or PostgreSQL error")
+			}
+			var got map[string]string
+			if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || got["message"] != tc.message {
+				t.Fatalf("unexpected error response: %s", res.Body.String())
+			}
+		})
+	}
+}
+
+func TestLogoutAllHandlerContracts(t *testing.T) {
+	dbErr := errors.New("postgres-private-error-marker")
+	for _, tc := range []struct {
+		name       string
+		contextID  int
+		serviceErr error
+		status     int
+		message    string
+		wantCalls  int
+	}{
+		{name: "success", contextID: 42, status: http.StatusNoContent, wantCalls: 1},
+		{name: "missing authenticated user", status: http.StatusUnauthorized, message: "unauthorized"},
+		{name: "storage failure", contextID: 42, serviceErr: dbErr, status: http.StatusInternalServerError, message: "internal server error", wantCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &fakeUserService{err: tc.serviceErr}
+			h := NewServer(svc)
+			req := httptest.NewRequest(http.MethodPost, "/api/auth/logout-all", nil)
+			if tc.contextID > 0 {
+				ctx, err := authctx.WithUserID(req.Context(), tc.contextID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req = req.WithContext(ctx)
+			}
+			res := httptest.NewRecorder()
+			h.LogoutAll(res, req)
+
+			if res.Code != tc.status || svc.logoutAllCalls != tc.wantCalls {
+				t.Fatalf("status/calls = %d/%d, want %d/%d; body=%s", res.Code, svc.logoutAllCalls, tc.status, tc.wantCalls, res.Body.String())
+			}
+			if tc.status == http.StatusNoContent {
+				if res.Body.Len() != 0 {
+					t.Fatalf("204 response body is not empty: %q", res.Body.String())
+				}
+				if svc.logoutUserID != tc.contextID {
+					t.Fatalf("user ID = %d, want %d", svc.logoutUserID, tc.contextID)
+				}
+				return
+			}
+			if strings.Contains(res.Body.String(), dbErr.Error()) {
+				t.Fatal("error response leaked PostgreSQL error")
+			}
+			var got map[string]string
+			if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || got["message"] != tc.message {
+				t.Fatalf("unexpected error response: %s", res.Body.String())
 			}
 		})
 	}
