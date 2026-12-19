@@ -134,3 +134,39 @@ func (r *PostgresSessionRepository) RevokeAllByUserID(ctx context.Context, userI
 	}
 	return nil
 }
+
+func (r *PostgresSessionRepository) Rotate(
+	ctx context.Context,
+	oldTokenHash [32]byte,
+	newSession models.Session,
+) error {
+	if newSession.UserID < 1 {
+		return models.ErrInvalidID
+	}
+	if !newSession.ExpiresAt.After(time.Now()) {
+		return fmt.Errorf("rotate session: new expiration must be in the future")
+	}
+
+	query, args, err := squirrel.Update("refresh_sessions").
+		Set("refresh_token_hash", newSession.TokenHash[:]).
+		Set("expires_at", newSession.ExpiresAt).
+		Where(squirrel.Eq{"refresh_token_hash": oldTokenHash[:]}).
+		Where(squirrel.Eq{"user_id": newSession.UserID}).
+		Where(squirrel.Eq{"revoked_at": nil}).
+		Where(squirrel.Expr("expires_at > now()")).
+		PlaceholderFormat(squirrel.Dollar).
+		ToSql()
+	if err != nil {
+		return fmt.Errorf("build rotate session query: %w", err)
+	}
+
+	tag, err := r.pool.Exec(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("rotate session: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return models.ErrSessionNotFound
+	}
+
+	return nil
+}

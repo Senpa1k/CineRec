@@ -26,6 +26,10 @@ func (s *authRouteServiceStub) Login(_ context.Context, email, password string) 
 	return models.LoginResult{User: models.User{ID: 1, Email: email}, AccessToken: "test-access-token", RefreshToken: "test-refresh-token", ExpiresIn: 900}, nil
 }
 
+func (s *authRouteServiceStub) Refresh(_ context.Context, _ string) (models.LoginResult, error) {
+	return models.LoginResult{AccessToken: "new-access-token", RefreshToken: "new-refresh-token", ExpiresIn: 900}, nil
+}
+
 func TestAuthRoutes(t *testing.T) {
 	for _, tc := range []struct {
 		path                              string

@@ -18,6 +18,8 @@ const (
 	maxPasswordLength = 128
 	maxEmailLength    = 254
 	dummyPassword     = "cinerec-dummy-password-for-missing-users"
+	before            = 1
+	same              = 0
 )
 
 type UserRepository interface {
@@ -32,6 +34,8 @@ type TokenIssuer interface {
 
 type SessionRepository interface {
 	Create(ctx context.Context, session *models.Session) error
+	GetByTokenHash(ctx context.Context, tokenHash [32]byte) (*models.Session, error)
+	Rotate(ctx context.Context, oldTokenHash [32]byte, newSession models.Session) error
 }
 
 type UserService struct {
@@ -181,6 +185,67 @@ func (s *UserService) Login(ctx context.Context, email, password string) (models
 	}
 
 	return loginRes, nil
+}
+
+func (s *UserService) Refresh(ctx context.Context, refreshToken string) (models.LoginResult, error) {
+	if err := ctx.Err(); err != nil {
+		return models.LoginResult{}, err
+	}
+
+	refreshTokenHash, err := security.HashRefreshToken(refreshToken)
+	if err != nil {
+		return models.LoginResult{}, models.ErrInvalidRefreshToken
+	}
+
+	session, err := s.sessionRepo.GetByTokenHash(ctx, refreshTokenHash)
+	if err != nil {
+		if errors.Is(err, models.ErrSessionNotFound) {
+			return models.LoginResult{}, models.ErrInvalidRefreshToken
+		}
+		return models.LoginResult{}, err
+	}
+
+	if session.RevokedAt != nil || !session.ExpiresAt.After(time.Now()) {
+		return models.LoginResult{}, models.ErrInvalidRefreshToken
+	}
+
+	newAccessToken, err := s.tokenIssuer.IssueAccessToken(session.UserID)
+	if err != nil {
+		return models.LoginResult{}, err
+	}
+
+	newRefreshToken, err := security.GenerateRefreshToken()
+	if err != nil {
+		return models.LoginResult{}, fmt.Errorf("Refresh: failed to generate new refresh token: %w", err)
+	}
+
+	newRefreshTokenHash, err := security.HashRefreshToken(newRefreshToken)
+	if err != nil {
+		return models.LoginResult{}, err
+	}
+
+	var newSession models.Session
+
+	newSession.UserID = session.UserID
+	newSession.TokenHash = newRefreshTokenHash
+	newSession.CreatedAt = time.Now()
+	newSession.ExpiresAt = newSession.CreatedAt.Add(s.refreshTokenTTL)
+
+	err = s.sessionRepo.Rotate(ctx, refreshTokenHash, newSession)
+	if err != nil {
+		if errors.Is(err, models.ErrSessionNotFound) {
+			return models.LoginResult{}, models.ErrInvalidRefreshToken
+		}
+		return models.LoginResult{}, err
+	}
+
+	var res models.LoginResult
+
+	res.AccessToken = newAccessToken
+	res.RefreshToken = newRefreshToken
+	res.ExpiresIn = int(security.AccessTokenTTL.Seconds())
+
+	return res, nil
 }
 
 func validateEmail(email string) (string, error) {

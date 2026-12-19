@@ -17,6 +17,8 @@ type User interface {
 	Register(ctx context.Context, email, password string) (models.User, error)
 
 	Login(ctx context.Context, email, password string) (models.LoginResult, error)
+
+	Refresh(ctx context.Context, refreshToken string) (models.LoginResult, error)
 }
 
 type Services interface {

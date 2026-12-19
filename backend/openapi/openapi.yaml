@@ -200,7 +200,7 @@ paths:
               example:
                 id: 1
                 email: sparrow@forest.test
-                createdAt: '2026-12-17T10:00:00Z'
+                created_at: '2026-12-17T10:00:00Z'
         '400':
           $ref: '#/components/responses/InvalidJSONRequest'
         '413':
@@ -262,14 +262,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/LoginResponse'
               example:
-                accessToken: eyJhbGciOiJIUzI1NiJ9.example.signature
-                refreshToken: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8
-                tokenType: Bearer
-                expiresIn: 900
+                access_token: eyJhbGciOiJIUzI1NiJ9.example.signature
+                refresh_token: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8
+                token_type: Bearer
+                expires_in: 900
                 user:
                   id: 1
                   email: sparrow@forest.test
-                  createdAt: '2026-12-17T10:00:00Z'
+                  created_at: '2026-12-17T10:00:00Z'
         '400':
           $ref: '#/components/responses/InvalidJSONRequest'
         '413':
@@ -282,6 +282,64 @@ paths:
                 $ref: '#/components/schemas/Error'
               example:
                 message: invalid credentials
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+
+  /api/auth/refresh:
+    post:
+      tags: [Authentication]
+      summary: Refresh authentication tokens
+      description: >-
+        Exchanges a valid refresh token for a new access token and refresh
+        token. The refresh token is rotated and the response is not cacheable.
+        Invalid, expired, revoked, or already-used refresh tokens return the
+        same 401 response.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+            example:
+              refresh_token: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8
+      responses:
+        '200':
+          description: Tokens were rotated successfully.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+              description: Prevents caching of authentication tokens.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefreshResponse'
+              example:
+                access_token: eyJhbGciOiJIUzI1NiJ9.example.signature
+                refresh_token: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8
+                token_type: Bearer
+                expires_in: 900
+        '400':
+          description: The request body is malformed or has no refresh token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: refresh token empty
+        '401':
+          description: The refresh token is invalid or its session is inactive.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: invalid refresh token
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '405':
@@ -536,7 +594,7 @@ components:
     User:
       type: object
       additionalProperties: false
-      required: [id, email, createdAt]
+      required: [id, email, created_at]
       properties:
         id:
           type: integer
@@ -545,29 +603,55 @@ components:
         email:
           type: string
           format: email
-        createdAt:
+        created_at:
           type: string
           format: date-time
     LoginResponse:
       type: object
       additionalProperties: false
-      required: [accessToken, refreshToken, tokenType, expiresIn, user]
+      required: [access_token, refresh_token, token_type, expires_in, user]
       properties:
-        accessToken:
+        access_token:
           type: string
           description: HS256 JWT access token.
-        refreshToken:
+        refresh_token:
           type: string
           description: Opaque refresh token; only its SHA-256 hash is stored by the backend.
-        tokenType:
+        token_type:
           type: string
           const: Bearer
-        expiresIn:
+        expires_in:
           type: integer
           description: Access-token lifetime in seconds.
           const: 900
         user:
           $ref: '#/components/schemas/User'
+    RefreshRequest:
+      type: object
+      additionalProperties: false
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+          description: Opaque refresh token issued by the login or refresh endpoint.
+    RefreshResponse:
+      type: object
+      additionalProperties: false
+      required: [access_token, refresh_token, token_type, expires_in]
+      properties:
+        access_token:
+          type: string
+          description: HS256 JWT access token.
+        refresh_token:
+          type: string
+          description: Rotated opaque refresh token.
+        token_type:
+          type: string
+          const: Bearer
+        expires_in:
+          type: integer
+          description: Access-token lifetime in seconds.
+          const: 900
     About:
       type: object
       additionalProperties: false
