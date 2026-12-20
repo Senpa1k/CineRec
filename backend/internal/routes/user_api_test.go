@@ -16,6 +16,10 @@ type authRouteServiceStub struct {
 	registered, authenticated int
 	lookedUpUserID            int
 	lookupCalls               int
+	logoutCalls               int
+	logoutAllCalls            int
+	logoutToken               string
+	logoutAllUserID           int
 }
 
 func (s *authRouteServiceStub) Register(_ context.Context, email, password string) (models.User, error) {
@@ -61,6 +65,50 @@ func TestMeRouteRequiresAccessTokenAndReturnsCurrentUser(t *testing.T) {
 
 func (s *authRouteServiceStub) Refresh(_ context.Context, _ string) (models.LoginResult, error) {
 	return models.LoginResult{AccessToken: "new-access-token", RefreshToken: "new-refresh-token", ExpiresIn: 900}, nil
+}
+
+func (s *authRouteServiceStub) Logout(_ context.Context, refreshToken string) error {
+	s.logoutCalls++
+	s.logoutToken = refreshToken
+	return nil
+}
+
+func (s *authRouteServiceStub) LogoutAll(_ context.Context, userID int) error {
+	s.logoutAllCalls++
+	s.logoutAllUserID = userID
+	return nil
+}
+
+func TestLogoutRoutesAuthPolicy(t *testing.T) {
+	svc := &authRouteServiceStub{}
+	handler, accessToken := newTestAPIHandler(t, svc)
+
+	logoutRequest := httptest.NewRequest(http.MethodPost, "/api/auth/logout", strings.NewReader(`{"refresh_token":"session-refresh-token"}`))
+	logoutResponse := httptest.NewRecorder()
+	handler.ServeHTTP(logoutResponse, logoutRequest)
+	if logoutResponse.Code != http.StatusNoContent || logoutResponse.Body.Len() != 0 {
+		t.Fatalf("logout response = %d %q, want empty 204", logoutResponse.Code, logoutResponse.Body.String())
+	}
+	if svc.logoutCalls != 1 || svc.logoutToken != "session-refresh-token" {
+		t.Fatalf("logout calls/token = %d/%q, want 1/session-refresh-token", svc.logoutCalls, svc.logoutToken)
+	}
+
+	unauthorized := httptest.NewRecorder()
+	handler.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodPost, "/api/auth/logout-all", nil))
+	if unauthorized.Code != http.StatusUnauthorized || svc.logoutAllCalls != 0 {
+		t.Fatalf("logout-all without access token = %d calls=%d, want 401/0", unauthorized.Code, svc.logoutAllCalls)
+	}
+
+	logoutAllRequest := httptest.NewRequest(http.MethodPost, "/api/auth/logout-all", nil)
+	logoutAllRequest.Header.Set("Authorization", "Bearer "+accessToken)
+	logoutAllResponse := httptest.NewRecorder()
+	handler.ServeHTTP(logoutAllResponse, logoutAllRequest)
+	if logoutAllResponse.Code != http.StatusNoContent || logoutAllResponse.Body.Len() != 0 {
+		t.Fatalf("logout-all response = %d %q, want empty 204", logoutAllResponse.Code, logoutAllResponse.Body.String())
+	}
+	if svc.logoutAllCalls != 1 || svc.logoutAllUserID != 42 {
+		t.Fatalf("logout-all calls/user ID = %d/%d, want 1/42", svc.logoutAllCalls, svc.logoutAllUserID)
+	}
 }
 
 func TestAuthRoutes(t *testing.T) {

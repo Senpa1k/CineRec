@@ -114,6 +114,27 @@ func (r *PostgresSessionRepository) Revoke(ctx context.Context, sessionID int) e
 	return err
 }
 
+func (r *PostgresSessionRepository) RevokeByTokenHash(ctx context.Context, tokenHash [32]byte) error {
+	query, args, err := squirrel.Update("refresh_sessions").
+		Set("revoked_at", squirrel.Expr("now()")).
+		Where(squirrel.Eq{"refresh_token_hash": tokenHash[:]}).
+		Where(squirrel.Eq{"revoked_at": nil}).
+		PlaceholderFormat(squirrel.Dollar).
+		ToSql()
+	if err != nil {
+		return fmt.Errorf("build revoke session by token hash query: %w", err)
+	}
+
+	tag, err := r.pool.Exec(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("revoke session by token hash: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return models.ErrSessionNotFound
+	}
+	return nil
+}
+
 func (r *PostgresSessionRepository) RevokeAllByUserID(ctx context.Context, userID int) error {
 	if userID < 1 {
 		return models.ErrInvalidID
